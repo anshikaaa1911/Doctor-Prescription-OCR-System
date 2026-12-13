@@ -1,5 +1,18 @@
 # Doctor Prescription OCR System
 
+## MedDoc Agent extension
+
+This repository now includes an initial evidence-aware MedDoc Agent stage:
+
+- explicit Pydantic contracts for normalized medicines, findings, evidence, uncertainty, and audit metadata;
+- deterministic alias normalization;
+- conservative dosage, frequency, missing-evidence, duplicate, and unknown-medicine checks;
+- source-linked RxNorm and OpenFDA reference records;
+- human-review routing for low-confidence or insufficient-evidence results;
+- `/ocr` responses include a `meddoc` object, and `/meddoc/analyze` accepts structured extraction fields for focused analysis.
+
+MedDoc output is not a diagnosis or prescribing recommendation. It is designed to support human review and must not be used for autonomous clinical decisions.
+
 Production-minded prescription digitization pipeline that converts prescription images or PDFs into structured, validated clinical data using computer vision, OCR, NLP, medicine validation, and an interactive React review workspace.
 
 ![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=flat&logo=python&logoColor=white)

@@ -26,6 +26,7 @@ from src.extractor import extract_prescription_fields
 from src.ocr_engine import OCRPipeline
 from src.preprocessor import preprocess_array
 from src.validator import validate_medicines
+from src.meddoc_orchestrator import orchestrate_meddoc
 
 from src.auth_routes import router as auth_router, get_current_user
 from src.db import get_extractions_collection
@@ -43,7 +44,14 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 # CORS middleware configuration
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[
+        origin.strip()
+        for origin in os.getenv(
+            "CORS_ALLOWED_ORIGINS",
+            "http://localhost:5173,http://127.0.0.1:5173",
+        ).split(",")
+        if origin.strip()
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -285,6 +293,7 @@ def process_image_array(image: np.ndarray, config: dict[str, Any], dpi: float | 
             if vlm_result:
                 medicine_names = [med["name"] for med in vlm_result.get("medicines", []) if med.get("name")]
                 validation = validate_medicines(medicine_names)
+                meddoc = orchestrate_meddoc(vlm_result)
                 
                 processed_image_url = f"data:image/jpeg;base64,{content_base64}"
                 return {
@@ -307,6 +316,7 @@ def process_image_array(image: np.ndarray, config: dict[str, Any], dpi: float | 
                         "morphology_applied": False
                     },
                     "medicine_validation": validation,
+                    "meddoc": meddoc.model_dump(),
                     "confidence": {
                         "ocr": vlm_result.get("confidences", {}).get("medicines", 1.0) * 100,
                         "preprocessing": 100.0
@@ -322,6 +332,7 @@ def process_image_array(image: np.ndarray, config: dict[str, Any], dpi: float | 
     extracted = extract_prescription_fields(ocr_result["raw_text"], config)
     medicine_names = [medicine["name"] for medicine in extracted["medicines"] if medicine["name"]]
     validation = validate_medicines(medicine_names)
+    meddoc = orchestrate_meddoc(extracted)
 
     import base64
     try:
@@ -340,6 +351,7 @@ def process_image_array(image: np.ndarray, config: dict[str, Any], dpi: float | 
             "processed_image_url": processed_image_url
         },
         "medicine_validation": validation,
+        "meddoc": meddoc.model_dump(),
         "confidence": {
             "ocr": ocr_result["confidence"],
             "preprocessing": preprocessed["metadata"]["confidence"],
@@ -563,6 +575,16 @@ async def batch_status(job_id: str) -> dict[str, Any]:
     if job_id not in BATCH_RESULTS:
         raise HTTPException(status_code=404, detail="Batch job not found")
     return BATCH_RESULTS[job_id]
+
+
+@app.post("/meddoc/analyze")
+async def meddoc_analyze(
+    extracted_fields: dict[str, Any],
+    current_user: dict = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Analyze already structured extraction fields with deterministic MedDoc rules."""
+    del current_user
+    return orchestrate_meddoc(extracted_fields).model_dump()
 
 
 @app.get("/history")

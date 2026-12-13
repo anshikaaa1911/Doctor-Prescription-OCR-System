@@ -44,7 +44,10 @@ class PrescriptionFields(TypedDict):
 PATIENT_PATTERNS = [
     re.compile(r"(?:patient|pt\.?|name)\s*[:\-]\s*(?P<value>[A-Z][A-Za-z .'-]{1,80})", re.IGNORECASE),
 ]
-AGE_PATTERN = re.compile(r"(?:age|aged)\s*[:\-]?\s*(?P<value>\d{1,3})(?:\s*(?:yrs?|years?|y/o))?", re.IGNORECASE)
+AGE_PATTERN = re.compile(
+    r"(?:age|aged)\s*[:\-]?\s*(?P<value>\d{1,3})(?:\s*(?:yrs?|years?|y/o))?",
+    re.IGNORECASE,
+)
 DATE_PATTERN = re.compile(
     r"(?:date|dt\.?)\s*[:\-]?\s*(?P<value>\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}|\d{4}[\/\-.]\d{1,2}[\/\-.]\d{1,2})",
     re.IGNORECASE,
