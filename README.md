@@ -25,34 +25,78 @@ Production-minded prescription digitization pipeline that converts prescription 
 
 > Medical safety note: this is an engineering prototype for OCR-assisted prescription review. It is not a clinical decision system and should not be used for patient care without professional validation, privacy review, audit logging, security hardening, and regulatory assessment.
 
+**Doctor Prescription OCR System** is a full-stack document-processing application that turns scanned or photographed prescriptions into structured, reviewable data. It combines a React/Vite client with a FastAPI service and a Python OCR pipeline: users upload a prescription, the system corrects image quality, extracts text and medication fields, adds confidence and validation signals, and presents the result for human review and export.
+
+The engineering challenge is not simply recognizing text. Prescription images can be noisy, handwriting can be ambiguous, and medication details must not be presented with false certainty. The pipeline therefore applies image-quality checks, uses confidence-aware OCR fallback, preserves field-level confidence, and routes uncertain MedDoc results to human review. Deterministic checks make warnings explainable; optional LLM extraction/refinement and cloud data integrations extend the pipeline without being required for local use.
+
+**Short interview pitch:** “I built an end-to-end prescription digitization workflow with a React review UI, authenticated FastAPI APIs, and a confidence-aware Python OCR pipeline. It handles image preprocessing, OCR fallback, structured extraction, medicine validation, explainable safety checks, and synchronous or background batch processing. I also added optional S3 archiving and Spark batch analytics, while keeping uncertain clinical data explicitly in a human-review workflow.”
+
 ## Why This Project Stands Out
 
 Paper prescriptions are still common in healthcare workflows, but the downstream process is usually manual: pharmacists, front-desk teams, and clinical staff read the image, transcribe medication details, and reconcile drug names by hand. This project demonstrates how that workflow can be converted into an auditable software pipeline:
 
-1. Accept image or PDF uploads.
-2. Normalize noisy scans with OpenCV preprocessing.
+1. Authenticate users and accept image or PDF uploads.
+2. Normalize noisy scans with OpenCV preprocessing and run quality checks.
 3. Extract text with Tesseract and confidence-aware EasyOCR fallback.
-4. Parse prescription fields into structured JSON.
-5. Validate medicine names with OpenFDA plus local fuzzy matching.
-6. Let a reviewer inspect, edit, and export the result from a React workspace.
+4. Parse patient, prescriber, diagnosis, and medication details into structured JSON.
+5. Validate medicine names and generate evidence-aware review findings.
+6. Let a reviewer inspect, edit, and export results in the React workspace.
+7. Process batches synchronously or as background jobs, with optional S3 storage and Spark analytics.
 
-The result is not just OCR text. It is a full-stack document intelligence workflow with quality checks, API boundaries, batch processing, confidence metadata, and human review built in.
+The result is not just OCR text. It is a full-stack document intelligence workflow with authentication, persistence, quality gates, confidence metadata, batch processing, and a human-review interface.
 
 ## Core Capabilities
 
 | Area | Implementation |
 | --- | --- |
-| Input handling | JPG, PNG, JPEG, and first-page PDF upload support |
-| Image preparation | EXIF orientation correction, resizing, grayscale conversion, CLAHE contrast enhancement, denoising, deskewing, adaptive thresholding, morphology |
-| OCR | Tesseract primary engine with automatic EasyOCR fallback when confidence is low |
-| Quality gates | Minimum DPI checks, blur warnings, black-image rejection, preprocessing confidence score |
-| Field extraction | Regex and spaCy-assisted parsing for patient, doctor, date, diagnosis, notes, medicines, dosage, frequency, and duration |
-| Medicine validation | OpenFDA lookup, disk cache, fuzzy correction suggestions, flagged unknown medicines |
-| LLM augmentation | Optional OpenAI, NVIDIA NIM, or Ollama refinement; optional direct vision extraction for OpenAI/Ollama vision-capable models |
-| API | FastAPI endpoints for health checks, single OCR, synchronous batch OCR, and asynchronous batch jobs |
-| Review UI | React/Vite workspace with upload, parameter controls, image comparison, editable structured cards, medicine table, confidence gauges, raw OCR highlighting, and JSON/text exports |
-| Reliability | Request IDs, rate limiting, upload size limits, batch size limits, typed response shapes, pytest coverage |
-| Optional data platform | S3 archives of uploaded files and OCR results; Spark summaries for asynchronous batch jobs |
+| Authentication and history | Registration and login, hashed passwords, JWT bearer authentication, MongoDB-backed users and extraction history |
+| Input handling | JPG, PNG, JPEG, and first-page PDF uploads with format and file-size validation |
+| Image preparation | EXIF orientation correction, resizing, grayscale conversion, CLAHE contrast enhancement, denoising, deskewing, adaptive thresholding, and morphology |
+| Quality gates | Minimum-DPI checks, blur warnings, black-image rejection, and preprocessing confidence metadata |
+| OCR | Tesseract primary engine with confidence-aware EasyOCR fallback; raw text, word boxes, engine, and confidence metadata |
+| Structured extraction | Patient, age, doctor, date, diagnosis, notes, medicines, dosage, frequency, and duration with field-level confidence |
+| Medicine validation | OpenFDA lookup, disk-backed caching, fuzzy correction suggestions, and flagged unknown medicines |
+| MedDoc review | Typed Pydantic contracts, medicine alias normalization, local source-linked RxNorm/OpenFDA evidence, deterministic completeness/ambiguity/duplicate checks, uncertainty assessment, audit metadata, and human-review routing |
+| Optional LLM support | OpenAI, NVIDIA NIM, or Ollama refinement; direct vision extraction for supported OpenAI/Ollama vision models |
+| API and batch processing | FastAPI health, single OCR, synchronous batch, background batch/status, history, and MedDoc analysis endpoints |
+| Review UI | React/Vite upload and batch queue; configurable preprocessing and LLM settings; image comparison; editable structured fields and medicines; confidence gauges; raw-text highlighting; JSON and text exports |
+| Optional data platform | Encrypted S3 archives for uploaded inputs and OCR results; Spark summaries for background batches, optionally archived to S3 |
+| Operational safeguards | Request IDs, rate limiting, upload and batch-size limits, typed response contracts, error reporting, and pytest coverage |
+
+### End-to-end workflow
+
+```text
+Register / log in
+      |
+      v
+Upload prescription image or PDF
+      |
+      v
+Validate format, size, and image quality
+      |
+      v
+Preprocess image -> Tesseract -> EasyOCR fallback when confidence is low
+      |
+      v
+Extract fields -> normalize medicines -> validate against references
+      |
+      v
+Build confidence, evidence, uncertainty, and deterministic review findings
+      |
+      v
+Review and edit in React -> export JSON/text -> persist extraction history
+      |
+      +---- Optional: archive inputs/results in S3
+      +---- Optional: summarize background batch results with Spark
+```
+
+### Engineering highlights
+
+- **Confidence-aware pipeline:** quality metadata and OCR confidence inform fallback and review rather than treating every extraction as equally reliable.
+- **Explainable review signals:** deterministic medicine checks and evidence references produce structured findings and explicit uncertainty reasons.
+- **Human-in-the-loop safety:** low-confidence, incomplete, or ambiguous results are routed for review; the output is not a diagnosis or treatment recommendation.
+- **Flexible deployment:** local OCR remains usable without AWS or Spark; S3 and Spark are opt-in integrations.
+- **Full-stack ownership:** the project connects authentication, API design, OCR/NLP, persistence, async batch workflows, and an interactive frontend.
 
 ## Architecture
 
