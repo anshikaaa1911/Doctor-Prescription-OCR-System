@@ -30,6 +30,8 @@ from src.meddoc_orchestrator import orchestrate_meddoc
 
 from src.auth_routes import router as auth_router, get_current_user
 from src.db import get_extractions_collection
+from src.integrations.s3_storage import S3StorageError, store_batch_analytics, store_input, store_result
+from src.integrations.spark_analytics import analyze_batch_results
 
 
 logger = logging.getLogger(__name__)
@@ -359,13 +361,19 @@ def process_image_array(image: np.ndarray, config: dict[str, Any], dpi: float | 
     }
 
 
-async def process_upload(upload: UploadFile, config: dict[str, Any], request_id: str) -> dict[str, Any]:
+async def process_upload(
+    upload: UploadFile,
+    config: dict[str, Any],
+    request_id: str,
+    user_id: str,
+) -> dict[str, Any]:
     """Process a single uploaded prescription file.
 
     Args:
         upload: Uploaded image or PDF.
         config: Application config.
         request_id: Unique request ID.
+        user_id: Owner of the uploaded file.
 
     Returns:
         Full OCR response.
@@ -375,24 +383,41 @@ async def process_upload(upload: UploadFile, config: dict[str, Any], request_id:
     content = await read_limited_upload(upload, max_size_mb)
     extension = extension_for_upload(upload)
     extension = "jpg" if extension == "jpeg" else extension
+    storage_keys = await asyncio.to_thread(
+        store_input,
+        user_id=user_id,
+        filename=upload.filename or "unknown",
+        content=content,
+    )
     image = decode_image(content, extension)
 
     dpi = _get_dpi(content, extension)
 
-    return await asyncio.to_thread(process_image_array, image, config, dpi)
+    result = await asyncio.to_thread(process_image_array, image, config, dpi)
+    result["request_id"] = request_id
+    if storage_keys:
+        result["storage"] = {"provider": "s3", **storage_keys}
+        await asyncio.to_thread(store_result, key=storage_keys["result_key"], result=result)
+    return result
 
 
-def process_batch_job(job_id: str, files: list[tuple[str, bytes]], config: dict[str, Any]) -> None:
+def process_batch_job(
+    job_id: str,
+    files: list[tuple[str, bytes, dict[str, str] | None]],
+    config: dict[str, Any],
+    user_id: str,
+) -> None:
     """Run a batch OCR job in the background.
 
     Args:
         job_id: Batch job identifier.
-        files: File name and bytes pairs.
+        files: File names, bytes, and optional S3 object keys.
         config: Application config.
+        user_id: Owner of the uploaded files.
     """
     BATCH_RESULTS[job_id] = {"status": "processing", "results": []}
     results: list[dict[str, Any]] = []
-    for filename, content in files:
+    for filename, content, storage_keys in files:
         extension = Path(filename).suffix.lower().lstrip(".")
         extension = "jpg" if extension == "jpeg" else extension
         try:
@@ -400,11 +425,39 @@ def process_batch_job(job_id: str, files: list[tuple[str, bytes]], config: dict[
             dpi = _get_dpi(content, extension)
                 
             result = process_image_array(image, config, dpi)
+            if storage_keys:
+                result["storage"] = {"provider": "s3", **storage_keys}
+                store_result(key=storage_keys["result_key"], result=result)
             results.append({"filename": filename, "result": result})
         except Exception as exc:
             logger.exception("Batch file failed: %s", filename)
-            results.append({"filename": filename, "error": str(exc)})
-    BATCH_RESULTS[job_id] = {"status": "completed", "results": results}
+            result_item: dict[str, Any] = {"filename": filename, "error": str(exc)}
+            if storage_keys:
+                result_item["storage"] = {"provider": "s3", **storage_keys}
+            results.append(result_item)
+
+    try:
+        analytics = analyze_batch_results(results)
+        analytics_key = (
+            store_batch_analytics(user_id=user_id, job_id=job_id, analytics=analytics)
+            if analytics is not None
+            else None
+        )
+        BATCH_RESULTS[job_id] = {
+            "status": "completed",
+            "results": results,
+            "analytics_status": "completed" if analytics is not None else "disabled",
+            "analytics": analytics,
+            "analytics_storage_key": analytics_key,
+        }
+    except Exception as exc:
+        logger.exception("Batch analytics failed for job %s", job_id)
+        BATCH_RESULTS[job_id] = {
+            "status": "failed",
+            "results": results,
+            "analytics_status": "failed",
+            "error": str(exc),
+        }
 
 
 @app.get("/health")
@@ -439,7 +492,12 @@ async def ocr_endpoint(
     config = load_config()
     config = merge_settings(config, settings)
     try:
-        result = await process_upload(file, config, request.state.request_id)
+        result = await process_upload(
+            file,
+            config,
+            request.state.request_id,
+            str(current_user["_id"]),
+        )
         result["request_id"] = request.state.request_id
 
         # Save result to extractions database collection
@@ -456,6 +514,9 @@ async def ocr_endpoint(
         return result
     except HTTPException as exc:
         raise exc
+    except S3StorageError as exc:
+        logger.exception("S3 storage failed during OCR")
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
@@ -501,11 +562,25 @@ async def ocr_batch_endpoint(
             content = await read_limited_upload(upload, max_size_mb)
             extension = extension_for_upload(upload)
             extension = "jpg" if extension == "jpeg" else extension
+            storage_keys = await asyncio.to_thread(
+                store_input,
+                user_id=str(current_user["_id"]),
+                filename=filename,
+                content=content,
+            )
             image = decode_image(content, extension)
             
             dpi = _get_dpi(content, extension)
 
             data = await asyncio.to_thread(process_image_array, image, config, dpi)
+            if storage_keys:
+                data["request_id"] = request.state.request_id
+                data["storage"] = {"provider": "s3", **storage_keys}
+                await asyncio.to_thread(
+                    store_result,
+                    key=storage_keys["result_key"],
+                    result=data,
+                )
             results.append({
                 "filename": filename,
                 "status": "success",
@@ -547,15 +622,28 @@ async def batch_endpoint(
     config = load_config()
     config = merge_settings(config, settings)
     max_size_mb = int(config.get("api", {}).get("max_file_size_mb", 10))
-    stored_files: list[tuple[str, bytes]] = []
+    user_id = str(current_user["_id"])
+    job_id = uuid4().hex
+    stored_files: list[tuple[str, bytes, dict[str, str] | None]] = []
     for upload in files:
         validate_upload_metadata(upload, config)
         content = await read_limited_upload(upload, max_size_mb)
-        stored_files.append((upload.filename or f"{uuid4()}.bin", content))
+        filename = upload.filename or f"{uuid4()}.bin"
+        try:
+            storage_keys = await asyncio.to_thread(
+                store_input,
+                user_id=user_id,
+                filename=filename,
+                content=content,
+                job_id=job_id,
+            )
+        except S3StorageError as exc:
+            logger.exception("Could not archive batch input in S3")
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        stored_files.append((filename, content, storage_keys))
 
-    job_id = uuid4().hex
     BATCH_RESULTS[job_id] = {"status": "queued", "results": []}
-    background_tasks.add_task(process_batch_job, job_id, stored_files, config)
+    background_tasks.add_task(process_batch_job, job_id, stored_files, config, user_id)
     return {"job_id": job_id, "status": "queued"}
 
 

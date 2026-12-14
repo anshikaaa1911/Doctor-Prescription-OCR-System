@@ -52,6 +52,7 @@ The result is not just OCR text. It is a full-stack document intelligence workfl
 | API | FastAPI endpoints for health checks, single OCR, synchronous batch OCR, and asynchronous batch jobs |
 | Review UI | React/Vite workspace with upload, parameter controls, image comparison, editable structured cards, medicine table, confidence gauges, raw OCR highlighting, and JSON/text exports |
 | Reliability | Request IDs, rate limiting, upload size limits, batch size limits, typed response shapes, pytest coverage |
+| Optional data platform | S3 archives of uploaded files and OCR results; Spark summaries for asynchronous batch jobs |
 
 ## Architecture
 
@@ -101,6 +102,27 @@ Database Persistence (MongoDB Atlas)
     v
 React Review Workspace / JSON API Response
 ```
+
+### Optional AWS S3 and Apache Spark
+
+The local workflow remains the default. To enable S3 archiving and Spark batch summaries, install the optional dependencies:
+
+```bash
+pip install -r requirements-integrations.txt
+```
+
+Configure S3 with `AWS_S3_BUCKET` and the standard AWS credential provider chain (for example, an IAM role). `AWS_REGION` is optional if `AWS_DEFAULT_REGION` is set. Objects are written under `prescriptions/{user_id}/...`; uploaded originals and OCR JSON results use S3 server-side encryption (SSE-S3 by default). Set `AWS_S3_KMS_KEY_ID` to use SSE-KMS. Configure private bucket access, least-privilege IAM policies, and appropriate retention/lifecycle rules before storing real prescription data.
+
+Set `SPARK_MASTER` to a Spark master URL (for example, `local[*]` for local development or your cluster master URL) to enable Spark aggregation for `/batch` jobs. The job status response includes success/failure counts, average OCR confidence, and medicine count; when S3 is enabled, the analytics JSON is also stored alongside the job's objects. PySpark requires a compatible Java runtime, and cluster workers must be configured for your deployment. If the integrations are not configured, existing OCR behavior is unchanged; if an enabled integration fails, the affected request/job reports the error rather than silently falling back.
+
+Environment variables:
+
+| Variable | Purpose |
+| --- | --- |
+| `AWS_S3_BUCKET` | Enables archiving uploaded inputs and OCR results |
+| `AWS_REGION` / `AWS_DEFAULT_REGION` | AWS region for the bucket |
+| `AWS_S3_KMS_KEY_ID` | Optional KMS key; defaults to S3-managed SSE-S3 encryption |
+| `SPARK_MASTER` | Enables Spark batch analytics using this Spark master |
 
 ## Example API Response
 
